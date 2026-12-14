@@ -21,6 +21,8 @@ dependencies:
   shared_preferences: 2.5.6
   url_launcher: 6.3.3
   crypto: 3.0.8
+  webview_flutter: ^4.13.0
+  archive: ^4.0.0
 
 dev_dependencies:
   flutter_test:

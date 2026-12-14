@@ -503,6 +503,16 @@ class OnyxController extends ChangeNotifier {
     _notify();
   }
 
+  void loadCabinetFile(SoundFile file) {
+    cabinetFile = file;
+    announce(file.description);
+  }
+
+  void loadCaptureFile(SoundFile file) {
+    captureFile = file;
+    announce(file.description);
+  }
+
   Future<void> pickCabinet() => _exclusive('IR 파일 변환 중', () async {
     final file = await files.pick(['.wav', '.bin', '.cab', '.q18', '.ir']);
     if (file == null) return;
@@ -619,50 +629,100 @@ class OnyxController extends ChangeNotifier {
     bool temporary = false,
     int? replaceIndex,
     SoundFile? file,
-  }) => _exclusive(temporary ? 'IR 임시 적용 중' : '캐비닛 IR 저장 중', () async {
-    if (isDemo) throw StateError('데모에서는 IR 전송을 사용할 수 없습니다.');
-    final source = file ?? cabinetFile;
-    if (source == null) throw StateError('IR 파일을 먼저 선택해 주세요.');
-    final previous = models.stored(1).map((model) => model.index).toSet();
-    await _upload(
-      source.bytes,
-      2,
-      temporary ? 0xfe : replaceIndex ?? 0xff,
-      onProgress: (value) {
-        progress = value;
-        _notify();
-      },
-    );
-    await _readModels();
-    await _readState();
-    if (temporary) {
-      if (!state!.temporaryCabinet) throw StateError('앰프에 임시 IR이 적용되지 않았습니다.');
-    } else if (replaceIndex == null) {
-      final added = models
-          .stored(1)
-          .where((model) => !previous.contains(model.index))
-          .firstOrNull;
-      if (added == null) {
-        throw StateError('앰프가 새 IR을 저장하지 않았습니다. 빈 슬롯과 파일을 확인해 주세요.');
-      }
-      final name = source.name
-          .replaceFirst(RegExp(r'\.[^.]*$'), '')
-          .replaceAll(RegExp(r'[^\x20-\x7e]'), '_')
-          .trim();
-      if (name.isNotEmpty) {
-        await _userOperation(
-          1,
-          1,
-          added.index,
-          name.substring(0, name.length.clamp(0, 15)),
+  }) => _uploadModel(
+    kind: 1,
+    temporary: temporary,
+    replaceIndex: replaceIndex,
+    file: file,
+  );
+
+  Future<void> uploadCapture({int? replaceIndex, SoundFile? file}) =>
+      _uploadModel(kind: 0, replaceIndex: replaceIndex, file: file);
+
+  Future<void> _uploadModel({
+    required int kind,
+    bool temporary = false,
+    int? replaceIndex,
+    SoundFile? file,
+  }) {
+    final isCapture = kind == 0;
+    final label = temporary
+        ? 'IR 임시 적용 중'
+        : isCapture
+        ? (replaceIndex == null ? 'NAM 캡처 저장 중' : 'NAM 캡처 교체 중')
+        : (replaceIndex == null ? '캐비닛 IR 저장 중' : '캐비닛 IR 교체 중');
+    return _exclusive(label, () async {
+      if (isDemo) {
+        throw StateError(
+          isCapture
+              ? '데모에서는 NAM 전송을 사용할 수 없습니다.'
+              : '데모에서는 IR 전송을 사용할 수 없습니다.',
         );
-        await _readModels();
       }
-      await _transport!.send(nrpn(5, 0x40, added.type + 0x20, raw: true));
+      final source = file ?? (isCapture ? captureFile : cabinetFile);
+      if (source == null) {
+        throw StateError(
+          isCapture ? 'NAM 파일을 먼저 선택해 주세요.' : 'IR 파일을 먼저 선택해 주세요.',
+        );
+      }
+      final previous = models.stored(kind).map((model) => model.index).toSet();
+      await _upload(
+        source.bytes,
+        isCapture ? 1 : 2,
+        temporary ? 0xfe : replaceIndex ?? 0xff,
+        onProgress: (value) {
+          progress = value;
+          _notify();
+        },
+      );
+      await _readModels();
       await _readState();
-    }
-    announce(temporary ? '임시 IR이 적용되었습니다.' : '캐비닛 IR 전송이 확인되었습니다.');
-  });
+      if (temporary) {
+        if (!state!.temporaryCabinet) {
+          throw StateError('앰프에 임시 IR이 적용되지 않았습니다.');
+        }
+      } else if (replaceIndex == null) {
+        final added = models
+            .stored(kind)
+            .where((model) => !previous.contains(model.index))
+            .firstOrNull;
+        if (added == null) {
+          throw StateError(
+            isCapture
+                ? '앰프가 새 캡처를 저장하지 않았습니다. 빈 슬롯과 파일을 확인해 주세요.'
+                : '앰프가 새 IR을 저장하지 않았습니다. 빈 슬롯과 파일을 확인해 주세요.',
+          );
+        }
+        final limit = isCapture ? 23 : 15;
+        final name = source.name
+            .replaceFirst(RegExp(r'\.[^.]*$'), '')
+            .replaceAll(RegExp(r'[^\x20-\x7e]'), '_')
+            .trim();
+        if (name.isNotEmpty) {
+          await _userOperation(
+            1,
+            kind,
+            added.index,
+            name.substring(0, name.length.clamp(0, limit)),
+          );
+          await _readModels();
+        }
+        await _transport!.send(
+          nrpn(isCapture ? 1 : 5, 0x40, added.type + 0x20, raw: true),
+        );
+        await _readState();
+      }
+      if (temporary) {
+        announce('임시 IR이 적용되었습니다.');
+      } else if (isCapture) {
+        announce(
+          replaceIndex == null ? 'NAM 캡처가 기기에 저장되었습니다.' : '기존 NAM 캡처를 교체했습니다.',
+        );
+      } else {
+        announce('캐비닛 IR 전송이 확인되었습니다.');
+      }
+    });
+  }
 
   Future<void> _userOperation(
     int operation,

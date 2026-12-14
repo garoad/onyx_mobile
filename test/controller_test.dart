@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:onyx_mobile/core/effect_catalog.dart';
 import 'package:onyx_mobile/core/midi_protocol.dart';
+import 'package:onyx_mobile/core/sound_files.dart';
 import 'package:onyx_mobile/onyx_controller.dart';
 import 'package:onyx_mobile/services/demo_transport.dart';
 import 'package:onyx_mobile/services/midi_transport.dart';
@@ -144,6 +146,54 @@ void main() {
       transport.uploadGate!.complete();
     },
   );
+
+  test(
+    'uploadCapture sends NAM over BLE target 1, renames within 23 ASCII chars and selects it',
+    () async {
+      final transport = CaptureUploadTransport();
+      await controller.connectTransport(() async => transport);
+      final capture = SoundFile(
+        bytes: Uint8List(7504),
+        name: 'Very Long Tone3000 Amp Capture Name.nam',
+        description: 'A2 Lite · 1871 가중치 · 7504 B',
+      );
+      controller.loadCaptureFile(capture);
+      expect(controller.captureFile, same(capture));
+
+      await controller.uploadCapture();
+
+      final begin = transport.commands.firstWhere((cmd) => cmd.type == 25);
+      expect(begin.data[3], 1);
+      expect(begin.data[4], 0xff);
+      expect(transport.storedCaptures[0], 'Very Long Tone3000 Amp ');
+      expect(transport.controls, contains(nrpn(1, 0x40, 20 + 0x20, raw: true)));
+      expect(controller.models.stored(0).single.name, 'Very Long Tone30');
+
+      final replacement = SoundFile(
+        bytes: Uint8List(3852),
+        name: 'Replacement.nam',
+        description: 'NAM 원본 모델 · 3852 B',
+      );
+      await controller.uploadCapture(replaceIndex: 0, file: replacement);
+      final replaceBegin = transport.commands
+          .where((cmd) => cmd.type == 25)
+          .last;
+      expect(replaceBegin.data[3], 1);
+      expect(replaceBegin.data[4], 0);
+    },
+  );
+
+  test('uploadCapture rejects demo mode', () async {
+    await controller.startDemo();
+    controller.loadCaptureFile(
+      SoundFile(
+        bytes: Uint8List(7504),
+        name: 'Demo.nam',
+        description: 'A2 Lite',
+      ),
+    );
+    await expectLater(controller.uploadCapture(), throwsStateError);
+  });
 }
 
 class RecordingTransport implements MidiTransport {
@@ -187,4 +237,112 @@ class RecordingTransport implements MidiTransport {
 
   @override
   Future<void> close() => delegate.close();
+}
+
+class CaptureUploadTransport implements MidiTransport {
+  final delegate = DemoTransport();
+  final _frames = StreamController<List<int>>.broadcast();
+  final controls = <List<int>>[], commands = <MidiReply>[];
+  final storedCaptures = List<String>.filled(10, '');
+  int _uploadTarget = 0, _uploadSlot = 0, _uploadLength = 0;
+  final List<int> _uploadBytes = [];
+
+  CaptureUploadTransport() {
+    delegate.frames.listen((frame) {
+      if (!_frames.isClosed) _frames.add(frame);
+    });
+  }
+
+  @override
+  String get name => 'Pocket AMP Test';
+  @override
+  bool get isDemo => false;
+  @override
+  bool get isOpen => delegate.isOpen;
+  @override
+  int get uploadChunk => delegate.uploadChunk;
+  @override
+  Stream<List<int>> get frames => _frames.stream;
+  @override
+  Stream<String> get disconnectReasons => delegate.disconnectReasons;
+  @override
+  Future<void> send(List<int> bytes) {
+    controls.add(bytes);
+    return delegate.send(bytes);
+  }
+
+  @override
+  Future<void> sendFrame(List<int> frame) async {
+    final parsed = parseFrame(frame)!;
+    commands.add(parsed);
+    if (parsed.type == 81 && parsed.data[0] == 0) {
+      final all = [
+        for (var i = 0; i < 20; i++) 'Stock $i',
+        ...storedCaptures,
+      ];
+      final start = parsed.data[1];
+      final slice = all.skip(start).take(5).toList();
+      _frames.add(
+        buildFrame(0x61, [
+          0,
+          all.length,
+          start,
+          slice.length,
+          20,
+          ...slice.expand(
+            (name) => List.generate(
+              16,
+              (index) => index < name.length ? name.codeUnitAt(index) : 0,
+            ),
+          ),
+        ]),
+      );
+      return;
+    }
+    if (parsed.type == 25) {
+      _uploadLength =
+          parsed.data[0] | parsed.data[1] << 8 | parsed.data[2] << 16;
+      _uploadTarget = parsed.data[3];
+      _uploadSlot = parsed.data[4];
+      _uploadBytes.clear();
+      if (_uploadTarget == 1) {
+        _frames.add(buildFrame(0x64, [0, 0, 0, 0]));
+        return;
+      }
+    }
+    if (parsed.type == 34 && _uploadTarget == 1) {
+      _uploadBytes.addAll(parsed.data);
+      final done = _uploadBytes.length >= _uploadLength;
+      if (done) {
+        final targetIndex = _uploadSlot == 0xff
+            ? storedCaptures.indexWhere((name) => name.isEmpty)
+            : _uploadSlot;
+        if (targetIndex >= 0 && targetIndex < storedCaptures.length) {
+          storedCaptures[targetIndex] = 'Capture ${targetIndex + 1}';
+        }
+      }
+      _frames.add(
+        buildFrame(0x64, [
+          _uploadBytes.length & 255,
+          (_uploadBytes.length >> 8) & 255,
+          (_uploadBytes.length >> 16) & 255,
+          done ? 1 : 0,
+        ]),
+      );
+      return;
+    }
+    if (parsed.type == 82 && parsed.data[0] == 1 && parsed.data[1] == 0) {
+      final slot = parsed.data[2];
+      storedCaptures[slot] = String.fromCharCodes(parsed.data.skip(3));
+      _frames.add(buildFrame(0x62, [...parsed.data.take(3), 0]));
+      return;
+    }
+    return delegate.sendFrame(frame);
+  }
+
+  @override
+  Future<void> close() async {
+    await delegate.close();
+    await _frames.close();
+  }
 }

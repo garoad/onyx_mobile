@@ -38,14 +38,14 @@ SoundFile readCapture(Uint8List bytes, String filename) {
     return SoundFile(
       bytes: bytes,
       name: filename,
-      description: 'WaveNet 원본 · ${bytes.length} B · USB 전송',
+      description: 'WaveNet 원본 · ${bytes.length} B · BLE·USB 전송',
     );
   }
   if (bytes.length == 3852 || bytes.length == 4040) {
     return SoundFile(
       bytes: Uint8List.fromList(bytes.take(3852).toList()),
       name: filename,
-      description: 'NAM 원본 모델 · 3852 B · USB 전송',
+      description: 'NAM 원본 모델 · 3852 B · BLE·USB 전송',
     );
   }
   if (magic.startsWith('@M') || magic == 'NAM\u0000') {
@@ -54,7 +54,7 @@ SoundFile readCapture(Uint8List bytes, String filename) {
       return SoundFile(
         bytes: bytes.sublist(offset, offset + 3852),
         name: filename,
-        description: '.namb 모델 추출 · 3852 B · USB 전송',
+        description: '.namb 모델 추출 · 3852 B · BLE·USB 전송',
       );
     }
   }
@@ -180,7 +180,7 @@ SoundFile _convertNam(Uint8List bytes, String filename) {
     bytes: raw,
     name: name,
     description:
-        'A2 Lite · ${weights.length} 가중치 · ${raw.length} B${cabinet ? ' · 캐비닛 포함' : ''} · USB 전송',
+        'A2 Lite · ${weights.length} 가중치 · ${raw.length} B${cabinet ? ' · 캐비닛 포함' : ''} · BLE·USB 전송',
   );
 }
 

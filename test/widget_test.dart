@@ -57,6 +57,12 @@ void main() {
     await tester.tap(find.text('NAM·IR').last);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('pick-ir')), findsOneWidget);
+    await tester.tap(find.text('NAM 캡처').last);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('pick-nam')), findsOneWidget);
+    await tester.tap(find.text('Tone3000').last);
+    await tester.pumpAndSettle();
+    expect(find.text('tone3000.com'), findsOneWidget);
     await tester.tap(find.text('프리셋').last);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('read-presets')));
@@ -103,6 +109,13 @@ void main() {
       for (final tab in ['설정', '연주', 'NAM·IR', '프리셋', '톤']) {
         await tester.tap(find.text(tab).last);
         await tester.pumpAndSettle();
+        if (tab == 'NAM·IR') {
+          for (final segment in ['NAM 캡처', 'Tone3000', '캐비닛 IR']) {
+            await tester.tap(find.text(segment).last);
+            await tester.pumpAndSettle();
+            expect(tester.takeException(), isNull, reason: '$size $segment');
+          }
+        }
         if (tab == '프리셋') {
           await tester.ensureVisible(
             find.byKey(const ValueKey('read-presets')),
